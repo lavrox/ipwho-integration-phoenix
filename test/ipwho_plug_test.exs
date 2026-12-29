@@ -278,7 +278,7 @@ defmodule IPWhoPlugTest do
     api =
       api(fn _, url ->
         burst = String.contains?(url, "91.0.0.2")
-        Process.sleep(if burst, do: 100, else: 5)
+        Process.sleep(if burst, do: 300, else: 100)
         code = if burst, do: "burst_limit_exceeded", else: "rate_limit_exceeded"
         reply(429, %{error: code})
       end)
@@ -398,7 +398,8 @@ defmodule IPWhoPlugTest do
   test "the plug takes only :name" do
     assert IPWhoPlug.init([]) == IPWhoPlug
     assert IPWhoPlug.init(name: :other) == :other
-    assert_raise ArgumentError, ~r/only :name/, fn -> IPWhoPlug.init(api_key: "k") end
+    options = Enum.into([api_key: "k"], [])
+    assert_raise ArgumentError, ~r/only :name/, fn -> IPWhoPlug.init(options) end
   end
 
   test "a missing key fails at start; the environment variable is used" do
