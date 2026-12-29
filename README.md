@@ -226,7 +226,7 @@ The guide to [a visitor's real IP address](https://www.ipwho.org/guides/get-visi
 
 Each new visitor address uses one lookup (IPv6 addresses in the same /64 share one). The answer is kept in memory for 24 hours, and requests that arrive together share one lookup. A restart empties the cache, and each node keeps its own. At most 100 lookups run at once; a request that would start another does not wait, and gets the last known answer or none (`error` is `timeout`). If the cache process is restarting, lookups are made without it and `on_error` is told (`cache_unavailable`). Bots have IP addresses too, so count their traffic when you choose a plan.
 
-Each lookup opens its own HTTPS connection to `api.ipwho.org`, checking the certificate against your operating system's CA certificates. On a system without them, add `{:castore, "~> 1.0"}`.
+Each lookup opens its own HTTPS connection to `api.ipwho.org`, checking the certificate against your operating system's CA certificates. A system without them (a slim container image, for example) needs its `ca-certificates` package, or `{:castore, "~> 1.0"}` in your deps: with neither, the app stops at start and says so.
 
 ## Options
 
@@ -236,7 +236,7 @@ Given to the child in your supervision tree: `{IPWhoPlug, options}`.
 | --- | --- | --- |
 | `api_key` | `IPWHO_API_KEY` | Sent in the `X-API-Key` header, never in the URL. |
 | `trusted_proxies` | `0` | Proxies you control in front of the app. |
-| `timeout` | `1500` | Longest a request waits for a lookup, in milliseconds. |
+| `timeout` | `1500` | Longest a request waits for a lookup, in milliseconds. A backed-up cache process can add about 100. |
 | `cache_ttl` | 24 hours | How long an answer is kept, in milliseconds. |
 | `max_entries` | `10000` | Most addresses kept in memory. |
 | `get_ip` | `conn.remote_ip` | `fn conn -> address end`. Used in place of `trusted_proxies`. |

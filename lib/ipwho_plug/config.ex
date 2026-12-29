@@ -41,6 +41,9 @@ defmodule IPWhoPlug.Config do
       unknown -> fail("unknown option #{Enum.map_join(unknown, ", ", &inspect/1)}")
     end
 
+    transport = function!(options, :transport, 3)
+    if is_nil(transport), do: certificates!()
+
     %__MODULE__{
       name: name!(Keyword.get(options, :name, IPWhoPlug)),
       key: key!(Keyword.get(options, :api_key)),
@@ -51,7 +54,7 @@ defmodule IPWhoPlug.Config do
       get_ip: function!(options, :get_ip, 1),
       skip: function!(options, :skip, 1),
       on_error: function!(options, :on_error, 1) || (&Reporter.log/1),
-      transport: function!(options, :transport, 3) || (&HTTP.get/3),
+      transport: transport || (&HTTP.get/3),
       counters: :atomics.new(map_size(@counters), [])
     }
   end
@@ -73,6 +76,23 @@ defmodule IPWhoPlug.Config do
 
   def give_back(config, counter),
     do: :atomics.sub(config.counters, Map.fetch!(@counters, counter), 1)
+
+  # With none, the default transport can check no certificate: every lookup would
+  # fail, and country rules would let everyone through.
+  defp certificates! do
+    if not (Code.ensure_loaded?(CAStore) or os_certificates?()) do
+      fail(
+        "no CA certificates found. Install the system's ca-certificates, " <>
+          "or add {:castore, \"~> 1.0\"} to your deps."
+      )
+    end
+  end
+
+  defp os_certificates? do
+    :public_key.cacerts_get() != []
+  rescue
+    _ -> false
+  end
 
   defp name!(name) when is_atom(name) and name not in [nil, true, false], do: name
   defp name!(_), do: fail(":name must be an atom")

@@ -391,6 +391,74 @@ defmodule IPWhoPlugTest do
     assert length(api.calls.()) == 1
   end
 
+  test "a cache that dies during a lookup does not double the wait" do
+    test = self()
+
+    api =
+      api(fn _, _ ->
+        send(test, :called)
+        Process.sleep(:infinity)
+      end)
+
+    name = start(api, timeout: 2_000)
+    started = System.monotonic_time(:millisecond)
+    request = Task.async(fn -> visitor(name, "91.0.0.1") end)
+
+    assert_receive :called
+    Process.sleep(1_200)
+    Process.exit(Process.whereis(name), :kill)
+
+    assert Task.await(request, 5_000).error == "timeout"
+    assert System.monotonic_time(:millisecond) - started < 2_800
+  end
+
+  test "a request killed while looking up without the cache gives its place back" do
+    test = self()
+
+    api =
+      api(fn _, _ ->
+        send(test, :called)
+        Process.sleep(:infinity)
+      end)
+
+    name = start(api, timeout: 60_000)
+    config = IPWhoPlug.Server.config!(name)
+    :ok = stop_supervised({IPWhoPlug, name})
+
+    {pid, ref} = spawn_monitor(fn -> visitor(name, "91.0.0.1") end)
+    assert_receive :called
+    assert :atomics.get(config.counters, 2) == 1
+
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+    Process.sleep(200)
+    assert :atomics.get(config.counters, 2) == 0
+  end
+
+  test "with no CA certificates the default transport fails at start" do
+    Application.load(:public_key)
+    previous = Application.fetch_env(:public_key, :cacerts_path)
+    Application.put_env(:public_key, :cacerts_path, "/nonexistent/ca.pem")
+    :public_key.cacerts_clear()
+
+    on_exit(fn ->
+      case previous do
+        {:ok, path} -> Application.put_env(:public_key, :cacerts_path, path)
+        :error -> Application.delete_env(:public_key, :cacerts_path)
+      end
+
+      :public_key.cacerts_clear()
+    end)
+
+    assert_raise ArgumentError, ~r/ca-certificates/, fn ->
+      IPWhoPlug.child_spec(api_key: "test-key")
+    end
+
+    # A transport of your own checks certificates its own way.
+    own = fn _, _, _ -> {:error, :unused} end
+    assert %{id: _} = IPWhoPlug.child_spec(api_key: "test-key", transport: own)
+  end
+
   test "a plug with no started process says what to add" do
     assert_raise RuntimeError, ~r/supervision tree/, fn -> request(:never_started) end
   end

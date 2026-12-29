@@ -13,6 +13,9 @@ defmodule IPWhoPlug.Server do
   # hangs can't pile them up without limit.
   @max_in_flight 100
   @retry_after 60_000
+  # How much longer than the time limit a request waits for this process, so
+  # that its own "timeout" answer can arrive.
+  @grace 100
 
   def start_link(%Config{} = config),
     do: GenServer.start_link(__MODULE__, config, name: config.name)
@@ -30,14 +33,17 @@ defmodule IPWhoPlug.Server do
 
   # Called in the request's process.
   def lookup(config, key, ip) do
+    # One time limit for the request, whichever way the lookup goes.
+    deadline = now() + config.timeout
+
     case read(config, key) do
       {:hit, info} -> info
-      :miss -> miss(config, key, ip)
-      :down -> lookup_without_cache(config, ip)
+      :miss -> miss(config, key, ip, deadline)
+      :down -> lookup_without_cache(config, ip, deadline)
     end
   end
 
-  defp miss(config, key, ip) do
+  defp miss(config, key, ip, deadline) do
     case ask(config, key, ip) do
       {:ok, info} ->
         info
@@ -47,7 +53,7 @@ defmodule IPWhoPlug.Server do
         Info.failed(ip, "timeout")
 
       :down ->
-        lookup_without_cache(config, ip)
+        lookup_without_cache(config, ip, deadline)
     end
   end
 
@@ -61,14 +67,14 @@ defmodule IPWhoPlug.Server do
   end
 
   defp ask(config, key, ip) do
-    {:ok, GenServer.call(config.name, {:lookup, key, ip}, config.timeout + 1_000)}
+    {:ok, GenServer.call(config.name, {:lookup, key, ip}, config.timeout + @grace)}
   catch
     :exit, {:timeout, _} -> :no_reply
     :exit, _ -> :down
   end
 
   # The cache process is restarting or gone: the visitor is still looked up.
-  defp lookup_without_cache(config, ip) do
+  defp lookup_without_cache(config, ip, deadline) do
     Reporter.report(
       config,
       "cache_unavailable",
@@ -76,29 +82,46 @@ defmodule IPWhoPlug.Server do
       "the cache process is not running; looking up without it"
     )
 
+    {info, kind} = API.interpret(ip, fetch_directly(config, ip, max(deadline - now(), 0)))
+    report_failure(config, info, kind)
+    info
+  end
+
+  # The place under the limit is held by a process of its own, not by the
+  # request's: a killed request runs no clean-up, and would keep it for good.
+  defp fetch_directly(config, ip, wait) do
+    request = self()
+    {keeper, ref} = spawn_monitor(fn -> exit({:ipwho, hold(config, ip, wait, request)}) end)
+
+    receive do
+      {:DOWN, ^ref, :process, ^keeper, reason} -> outcome(reason)
+    end
+  end
+
+  defp hold(config, ip, wait, request) do
+    gone = Process.monitor(request)
+
     if Config.take(config, :direct, @max_in_flight) do
       try do
-        {info, kind} = API.interpret(ip, fetch_in_time(config, ip))
-        report_failure(config, info, kind)
-        info
+        {pid, ref} = start_fetch(config, ip)
+
+        receive do
+          {:DOWN, ^ref, :process, ^pid, reason} -> outcome(reason)
+          {:DOWN, ^gone, :process, _, _} -> abandon(pid, ref)
+        after
+          wait -> abandon(pid, ref)
+        end
       after
         Config.give_back(config, :direct)
       end
     else
-      Info.failed(ip, "timeout")
+      :timeout
     end
   end
 
-  defp fetch_in_time(config, ip) do
-    {pid, ref} = start_fetch(config, ip)
-
-    receive do
-      {:DOWN, ^ref, :process, ^pid, reason} -> outcome(reason)
-    after
-      config.timeout ->
-        stop_fetch(pid, ref)
-        :timeout
-    end
+  defp abandon(pid, ref) do
+    stop_fetch(pid, ref)
+    :timeout
   end
 
   # The answer comes back as the exit reason, so one message covers every ending.
