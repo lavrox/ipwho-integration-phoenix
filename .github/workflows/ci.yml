@@ -1,0 +1,65 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - elixir: "1.17"
+            otp: "27"
+          - elixir: "1.20"
+            otp: "29"
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ matrix.elixir }}
+          otp-version: ${{ matrix.otp }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: test-${{ runner.os }}-${{ matrix.otp }}-${{ matrix.elixir }}-${{ hashFiles('mix.exs') }}
+      - run: mix deps.get
+      - run: mix compile --warnings-as-errors
+      # Plain Plug and Phoenix apps against a stand-in API. No API key, no calls to ipwho.org.
+      - run: mix test
+      - run: mix deps
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.20"
+          otp-version: "29"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            ~/.cache/mix/installs
+          key: package-${{ runner.os }}-${{ hashFiles('mix.exs', 'example/app.exs') }}
+      - run: mix deps.get
+      - run: mix hex.build --unpack --output "$RUNNER_TEMP/ipwho_plug"
+      # Loads the built copy, not the checkout.
+      - run: IPWHO_PACKAGE="$RUNNER_TEMP/ipwho_plug" elixir scripts/smoke.exs
+      - name: Start the example and call it from this machine (nothing is sent to the API)
+        run: |
+          IPWHO_API_KEY=ci-not-a-key elixir example/app.exs &
+          server=$!
+          body=$(curl --silent --show-error --fail --retry 60 --retry-delay 2 --retry-connrefused http://127.0.0.1:4000/)
+          echo "$body"
+          kill "$server"
+          echo "$body" | grep -q '"error":"no_public_ip"'
